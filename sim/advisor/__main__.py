@@ -234,7 +234,7 @@ def cmd_stop_alerts(args) -> int:
 
 def cmd_dispatch(args) -> int:
     """M6.1：replay PENDING orders + 撮合一輪 / 或 --cancel-all-pending 清孤立。"""
-    from sim.feed import QuoteFeed
+    from sim.feed import QuoteFeed, matching_quotes
     from sim.advisor._audit import append_jsonl
     from sim.advisor.risk_guard import DEFAULT_AUDIT_PATH
     from sim.advisor.runner import init_engine_with_pending, should_run_now
@@ -324,7 +324,7 @@ def cmd_dispatch(args) -> int:
     if symbols:
         feed = QuoteFeed()
         try:
-            quotes = feed.get_quotes(symbols) or {}
+            quotes = matching_quotes(feed, symbols) or {}
         except Exception as exc:
             print(f"[advisor.dispatch] feed.get_quotes 失敗: {exc}", file=sys.stderr)
 

@@ -229,11 +229,11 @@ def test_parse_cancel_empty_after_strip_invalid(tmp_dir):
 def test_dispatch_buy_market_fills_immediately(tmp_dir):
     e = _make_engine(tmp_dir)
     feed = _FakeFeed({"2330.TW": 600.0})
-    p = parse_command("/buy 2330.TW 100")
+    p = parse_command("/buy 2330.TW 1000")
     reply = dispatch(p, e, feed)
     assert "已下單" in reply
     assert "成交" in reply
-    assert "600" in reply  # 成交價附近
+    assert "601.00" in reply  # 成交價附近
     # 持倉真的進來了
     assert "2330.TW" in e.account.positions
 
@@ -252,7 +252,7 @@ def test_dispatch_buy_limit_pending(tmp_dir):
 def test_dispatch_buy_no_quote_pending(tmp_dir):
     e = _make_engine(tmp_dir)
     feed = _FakeFeed({})  # 完全沒報價
-    p = parse_command("/buy 2330.TW 100")
+    p = parse_command("/buy 2330.TW 1000")
     reply = dispatch(p, e, feed)
     assert "已下單" in reply
     assert "無法取得" in reply or "等候" in reply
@@ -365,14 +365,14 @@ def test_dispatch_mkt_buy_invokes_on_fill(tmp_dir):
     def _cb(fill_dict, snapshot):
         captured.append((fill_dict, snapshot))
 
-    reply = dispatch(parse_command("/buy 2330.TW 100"), e, feed, on_fill=_cb)
+    reply = dispatch(parse_command("/buy 2330.TW 1000"), e, feed, on_fill=_cb)
 
     assert "成交" in reply
     assert len(captured) == 1
     fill_dict, snapshot = captured[0]
     assert fill_dict["symbol"] == "2330.TW"
     assert fill_dict["side"] == "BUY"
-    assert fill_dict["qty"] == 100
+    assert fill_dict["qty"] == 1000
     assert "account" in snapshot
 
 
@@ -384,7 +384,7 @@ def test_dispatch_mkt_on_fill_exception_does_not_break_reply(tmp_dir):
     def _bad_cb(fill_dict, snapshot):
         raise RuntimeError("boom")
 
-    reply = dispatch(parse_command("/buy 2330.TW 100"), e, feed, on_fill=_bad_cb)
+    reply = dispatch(parse_command("/buy 2330.TW 1000"), e, feed, on_fill=_bad_cb)
     assert "成交" in reply  # callback 失敗不阻擋回覆
 
 
@@ -393,7 +393,7 @@ def test_dispatch_close_all_invokes_on_fill(tmp_dir):
     e = _make_engine(tmp_dir)
     feed = _FakeFeed({"2330.TW": 600.0})
     # 先建持倉
-    dispatch(parse_command("/buy 2330.TW 100"), e, feed)
+    dispatch(parse_command("/buy 2330.TW 1000"), e, feed)
 
     captured: list[tuple[dict, dict]] = []
 
@@ -405,14 +405,14 @@ def test_dispatch_close_all_invokes_on_fill(tmp_dir):
     assert "全平倉" in reply
     assert len(captured) == 1
     assert captured[0][0]["side"] == "SELL"
-    assert captured[0][0]["qty"] == 100
+    assert captured[0][0]["qty"] == 1000
 
 
 def test_dispatch_mkt_buy_no_callback_backwards_compat(tmp_dir):
     """沒傳 on_fill（舊 caller）時行為不變，不炸。"""
     e = _make_engine(tmp_dir)
     feed = _FakeFeed({"2330.TW": 600.0})
-    reply = dispatch(parse_command("/buy 2330.TW 100"), e, feed)  # 不傳 on_fill
+    reply = dispatch(parse_command("/buy 2330.TW 1000"), e, feed)  # 不傳 on_fill
     assert "成交" in reply
     assert "2330.TW" in e.account.positions
 
@@ -432,9 +432,9 @@ def test_dispatch_close_all_multiple_positions(tmp_dir):
     e = _make_engine(tmp_dir)
     feed = _FakeFeed({"2330.TW": 605.0, "0050.TW": 152.0})
     # 建兩檔持倉
-    e.submit_order(Order(symbol="2330.TW", side=OrderSide.BUY, type=OrderType.MKT, qty=100))
+    e.submit_order(Order(symbol="2330.TW", side=OrderSide.BUY, type=OrderType.MKT, qty=1000))
     e.apply_fills(e.match({"2330.TW": 600.0}))
-    e.submit_order(Order(symbol="0050.TW", side=OrderSide.BUY, type=OrderType.MKT, qty=200))
+    e.submit_order(Order(symbol="0050.TW", side=OrderSide.BUY, type=OrderType.MKT, qty=1000))
     e.apply_fills(e.match({"0050.TW": 150.0}))
 
     reply = dispatch(parse_command("/close_all"), e, feed)
@@ -454,7 +454,7 @@ def test_dispatch_quote_success(tmp_dir):
     feed = _FakeFeed({"2330.TW": 600.0})
     reply = dispatch(parse_command("/quote 2330.TW"), e, feed)
     assert "2330.TW" in reply
-    assert "600" in reply
+    assert "600.00" in reply
     assert "yfinance" in reply or "延遲" in reply
 
 
@@ -481,7 +481,7 @@ def test_dispatch_invalid_returns_friendly_error(tmp_dir):
 def test_dispatch_sell_rejected_when_no_holding(tmp_dir):
     e = _make_engine(tmp_dir)
     feed = _FakeFeed({"2330.TW": 600.0})
-    p = parse_command("/sell 2330.TW 100")
+    p = parse_command("/sell 2330.TW 1000")
     reply = dispatch(p, e, feed)
     assert "失敗" in reply
     assert "insufficient holding" in reply or "持倉" in reply or "held" in reply
@@ -514,6 +514,10 @@ if __name__ == "__main__":
 
 try:
     import pytest
+
+    @pytest.fixture(autouse=True)
+    def market_open(monkeypatch):
+        monkeypatch.setattr("sim.commands.should_run_now", lambda: True)
 
     @pytest.fixture
     def tmp_dir(tmp_path):

@@ -30,11 +30,16 @@ REQUIREMENTS §8 涵蓋的指令：
 from __future__ import annotations
 
 import re
+import math
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from sim.market import quoted_price, settlement_day
 from sim.engine import MatchEngine
-from sim.feed import QuoteFeed
+from sim.calendar import should_run_now
+from sim.feed import QuoteFeed, matching_quotes
 from sim.models import Order, OrderSide, OrderStatus, OrderType
 
 
@@ -164,7 +169,7 @@ def _parse_order(head: str, rest: list[str], raw: str) -> ParsedCommand:
 
     kind = rest[2].lower()
     price = _parse_float(rest[3])
-    if price is None or price <= 0:
+    if price is None or not math.isfinite(price) or price <= 0:
         return _invalid(raw, f"price 必須為正數: {rest[3]}")
 
     if kind == "limit":
@@ -316,6 +321,13 @@ def _do_order(
     qty: int = parsed.args["qty"]
     price: Optional[float] = parsed.args.get("price")
 
+    if qty > 1000 and qty % 1000:
+        return "請將整張與零股拆成兩筆委託。"
+    if qty % 1000 and otype != OrderType.LMT:
+        return f"盤中零股請用限價委託，例如 /{side.value.lower()} {symbol} {qty} limit <價格>"
+    if price is not None and (price <= 0 or quoted_price(price, engine._get_symbol_type(symbol), up=True) != price):
+        return "委託價不符合此商品的升降單位，請調整價格。"
+
     order = Order(symbol=symbol, side=side, type=otype, qty=qty, price=price)
     submitted = engine.submit_order(order)
 
@@ -330,14 +342,20 @@ def _do_order(
         OrderType.TP: "停利",
     }.get(otype, otype.value)
 
-    head = f"✅ 已下單 {submitted.order_id}\n  {type_zh}{side_zh} {symbol} {qty} 股"
+    lots, odd = divmod(qty, 1000)
+    unit = f"{lots} 張" if lots else ""
+    if odd:
+        unit = (unit + "＋" if unit else "") + f"零股 {odd} 股"
+    head = f"已下單 {submitted.order_id}\n  {type_zh}{side_zh} {symbol} {qty} 股（{unit}）"
     if price is not None:
         head += f" @ {price}"
 
     # 市價單：嘗試立刻撮合一次（reply 包含成交結果，給用戶即時回饋）
     # 限價/停損單：runner 30 秒後或下次互動會撮合，此處先回 PENDING
     if otype == OrderType.MKT:
-        quotes = feed.get_quotes([symbol])
+        if not should_run_now():
+            return f"{head}\n盤外待撮合 · 已成交 0／{qty} 股"
+        quotes = matching_quotes(feed, [symbol])
         if symbol in quotes:
             fills = engine.match(quotes)
             engine.apply_fills(fills)
@@ -348,18 +366,20 @@ def _do_order(
                 if fill.order_id == submitted.order_id:
                     return (
                         f"{head}\n"
-                        f"  → 成交 @ {fill.price:.2f}（含滑價，手續費 {fill.fee:.2f}"
+                        f"  → 模擬成交 {fill.qty}／{qty} 股 @ {fill.price:.2f}（含滑價，手續費 {fill.fee:.2f}"
                         + (f"、稅 {fill.tax:.2f}" if fill.tax else "")
                         + f"）\n"
-                        f"  → 剩餘現金 {engine.account.cash:,.2f}"
+                        f"  帳面現金 {engine.account.cash:,.2f} 元（成交即記帳）\n"
+                        f"  預計交割 {settlement_day(datetime.now(ZoneInfo('Asia/Taipei')).date())}（T+2）\n"
+                        f"  {_QUOTE_DISCLAIMER} · 行情 {feed.market_time(symbol) if hasattr(feed, 'market_time') else '未知'}"
                     )
             # 拉到報價但 match 沒成交（理論上 MKT 必成交，除非 quote None）
             return f"{head}\n  ⏳ 已掛單，等候撮合"
         else:
-            return f"{head}\n  ⚠️ 無法取得 {symbol} 即時報價，已掛單等候 runner 撮合"
+            return f"{head}\n  ⚠️ 無法取得 {symbol} 可用報價，已成交 0／{qty} 股，等候撮合"
 
     # 限價、停損
-    return f"{head}\n  ⏳ 等候撮合（背景每 {engine.match_interval_sec()} 秒檢查一次）"
+    return f"{head}\n  ⏳ 已成交 0／{qty} 股 · 等候撮合（背景每 {engine.match_interval_sec()} 秒檢查一次）\n  延遲行情觸價時整筆模擬成交，未計委託排隊。"
 
 
 def _do_cancel(parsed: ParsedCommand, engine: MatchEngine) -> str:
@@ -376,13 +396,16 @@ def _do_close_all(
     *,
     on_fill: Optional[_OnFillCb] = None,
 ) -> str:
+    odd_symbols = [sym for sym, pos in engine.account.positions.items() if pos.qty % 1000]
+    if odd_symbols:
+        return "全平倉尚未送單。持倉含零股，請分筆指定限價賣出：" + "、".join(odd_symbols)
     submitted = engine.close_all_positions()
     if not submitted:
         return "✅ 目前無持倉，無需平倉。"
 
     # 嘗試立刻撮合（市價單）
     symbols = list({o.symbol for o in submitted})
-    quotes = feed.get_quotes(symbols)
+    quotes = matching_quotes(feed, symbols) if should_run_now() else {}
     if quotes:
         fills = engine.match(quotes)
         engine.apply_fills(fills)
@@ -402,18 +425,15 @@ def _do_close_all(
         else:
             line += " ⏳ 等候撮合"
         lines.append(line)
-    lines.append(f"  剩餘現金 {engine.account.cash:,.2f}")
+    lines.append(f"  帳面現金（成交即記帳） {engine.account.cash:,.2f}")
     return "\n".join(lines)
 
 
 def _do_portfolio(engine: MatchEngine, feed: QuoteFeed) -> str:
     positions = engine.account.positions
-    if not positions:
-        return f"📊 目前無持倉。\n  現金 {engine.account.cash:,.2f}"
 
     quotes = feed.get_quotes(list(positions.keys()))
-    lines = [f"📊 持倉摘要 {_QUOTE_DISCLAIMER}"]
-    lines.append(f"  {'symbol':<10} {'qty':>6} {'avg_cost':>10} {'now':>10} {'unrealized':>12}")
+    lines = [f"📊 持倉摘要 {_QUOTE_DISCLAIMER}" if positions else "📊 目前無持倉。"]
     for sym, pos in positions.items():
         now = quotes.get(sym)
         now_s = f"{now:.2f}" if now is not None else "—"
@@ -423,9 +443,18 @@ def _do_portfolio(engine: MatchEngine, feed: QuoteFeed) -> str:
         else:
             unrealized_s = "—"
         lines.append(
-            f"  {sym:<10} {pos.qty:>6} {pos.avg_cost:>10.2f} {now_s:>10} {unrealized_s:>12}"
+            f"{sym} · {pos.qty:,} 股\n  均價 {pos.avg_cost:.2f}｜參考價 {now_s}｜未實現 {unrealized_s} 元"
         )
-    lines.append(f"  現金 {engine.account.cash:,.2f}")
+    from sim.reports import iter_fills
+    from sim.market import unsettled_cash
+    today = datetime.now(ZoneInfo("Asia/Taipei")).date()
+    pending = unsettled_cash(iter_fills(engine.fills_log_path), today)
+    settled = engine.account.cash - sum(pending.values())
+    lines.append(f"已交割現金（推估） {settled:,.2f} 元")
+    for day, amount in sorted(pending.items()):
+        direction = "應收" if amount >= 0 else "應付"
+        lines.append(f"{day} 淨{direction} {abs(amount):,.2f} 元")
+    lines.append(f"帳面現金 {engine.account.cash:,.2f} 元｜可用買進額度 {engine.account.available_cash:,.2f} 元")
     return "\n".join(lines)
 
 
@@ -434,7 +463,6 @@ def _do_orders(engine: MatchEngine) -> str:
         return "📋 目前無待成交委託。"
 
     lines = ["📋 待成交委託："]
-    lines.append(f"  {'order_id':<22} {'side':<5} {'type':<5} {'symbol':<10} {'qty':>6} {'price':>10} {'status':<14}")
     for o in engine.pending_orders.values():
         price_s = f"{o.price:.2f}" if o.price is not None else "—"
         extra = ""
@@ -443,8 +471,8 @@ def _do_orders(engine: MatchEngine) -> str:
         if o.parent_order_id:
             extra += f" parent={o.parent_order_id}"
         lines.append(
-            f"  {o.order_id:<22} {o.side.value:<5} {o.type.value:<5} "
-            f"{o.symbol:<10} {o.qty:>6} {price_s:>10} {o.status.value:<14}{extra}"
+            f"{o.symbol} · {'買進' if o.side == OrderSide.BUY else '賣出'} {o.qty:,} 股 · {o.type.value} {price_s}\n"
+            f"  已成交 0／{o.qty} 股 · {o.status.value}\n  委託編號 {o.order_id}{extra}"
         )
     return "\n".join(lines)
 
@@ -536,4 +564,6 @@ def _do_quote(parsed: ParsedCommand, feed: QuoteFeed) -> str:
         # 從沒拿到過報價（含 fallback 也沒）
         return f"❌ 無法取得 {sym} 報價（symbol 不存在或網路異常）"
     price = quotes[sym]
-    return f"💹 {sym} = {price:.2f} {_QUOTE_DISCLAIMER}"
+    stamp = feed.fetched_at(sym) if hasattr(feed, "fetched_at") else "未知"
+    bar = feed.market_time(sym) if hasattr(feed, "market_time") else "未知"
+    return f"💹 {sym} = {price:.2f} {_QUOTE_DISCLAIMER}\n行情時間 {bar}｜上次成功取價 {stamp}（台北時間）"

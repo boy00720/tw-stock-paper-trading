@@ -29,6 +29,9 @@ from sim.engine import MatchEngine
 logger = logging.getLogger(__name__)
 
 
+from sim.feed import matching_quotes
+
+
 class FeedProto(Protocol):
     """QuoteFeed 介面（為了 runner 也可吃 mock feed）"""
     def get_quotes(self, symbols: list[str]) -> dict[str, float]: ...
@@ -43,7 +46,7 @@ def run_once(engine: MatchEngine, feed: FeedProto) -> int:
     if not symbols:
         return 0
 
-    quotes = feed.get_quotes(symbols)
+    quotes = matching_quotes(feed, symbols)
     if not quotes:
         return 0
 
@@ -94,14 +97,15 @@ def run_loop(
         quotes: dict[str, float] = {}
         try:
             symbols = engine.watchlist()
+            market_open = ignore_market_hours or should_run_now()
             if symbols:
-                quotes = feed.get_quotes(symbols) or {}
+                quotes = matching_quotes(feed, symbols) if market_open else feed.get_quotes(symbols)
 
             # 盤外/假日不撮合：避免 bot 常駐的記憶體 sim 在半夜（pending LMT/STOP
             # 等到隔夜報價）撮合並推「advisor 成交」DM，造成「盤外下單」錯覺。
             # equity_curve 仍照寫（權益曲線不應因盤外而斷）。canonical 時段判斷在
             # sim.calendar.should_run_now（盤中 09:00–13:30 + 非假日 + 非週末）。
-            if not ignore_market_hours and not should_run_now():
+            if not market_open:
                 fills = []
             else:
                 fills = engine.match(quotes) if quotes else []

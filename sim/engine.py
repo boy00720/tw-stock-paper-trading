@@ -24,6 +24,7 @@ from typing import Optional
 
 import yaml
 
+from sim.market import quoted_price
 from sim.models import (
     Account,
     Fill,
@@ -91,7 +92,9 @@ class MatchEngine:
 
     def watchlist(self) -> list[str]:
         """從 config 讀 watchlist。runner 撮合迴圈會用這個決定要拉哪些報價。"""
-        return list(self.config.get("watchlist") or [])
+        with self._lock:
+            configured = self.config.get("watchlist") or []
+            return list(dict.fromkeys([*configured, *(o.symbol for o in self.pending_orders.values())]))
 
     def match_interval_sec(self) -> int:
         """從 config 讀撮合間隔秒數。"""
@@ -407,6 +410,12 @@ class MatchEngine:
                 fill_price = self._compute_fill_price(order, quote, slippage)
                 if fill_price is None:
                     continue  # 不滿足成交條件
+
+                fill_price = quoted_price(
+                    fill_price, self._get_symbol_type(order.symbol),
+                    up=order.side == OrderSide.BUY and order.type != OrderType.LMT
+                    or order.side == OrderSide.SELL and order.type == OrderType.LMT,
+                )
 
                 if order.side == OrderSide.SELL:
                     available_qty = sell_available.get(order.symbol)

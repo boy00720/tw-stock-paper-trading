@@ -451,7 +451,11 @@ def fmt_realtime_fill(fill: dict[str, Any], account_after: dict[str, Any]) -> st
     realized_s = f"{float(realized):+,.0f}" if realized is not None else "—"
 
     head = f"⚡ 成交 {symbol} {side_zh} {qty} 股 @ {price_s}（{cost_text}）"
-    lines = [head]
+    lines = [head, "  延遲行情模擬成交 · 整筆撮合"]
+    trade_time = _parse_fill_time(fill)
+    if trade_time:
+        from sim.market import settlement_day
+        lines.append(f"  預計交割 {settlement_day(trade_time.date())}（T+2）")
     trade_reason = fill.get("exit_reason") if side == "SELL" else fill.get("trade_reason")
     if not trade_reason and side == "SELL":
         trade_reason = fill.get("trade_reason")
@@ -486,7 +490,7 @@ def fmt_realtime_fill(fill: dict[str, Any], account_after: dict[str, Any]) -> st
     pos_summary = _format_position_pnl_summary(account)
     if pos_summary:
         lines.append(pos_summary)
-    lines.append(f"  累計已實現 {realized_s}　剩餘現金 {cash_s}")
+    lines.append(f"  累計已實現 {realized_s}　帳面現金（成交即記帳） {cash_s}")
     return "\n".join(lines)
 
 

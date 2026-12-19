@@ -31,7 +31,7 @@ def _make_engine(tmp_dir: Path) -> MatchEngine:
 # ─── 撮合：市價單 ───
 
 def test_market_buy_basic(tmp_dir):
-    """市價買 100 @ 600，成交價 = 600 × 1.001，手續費攤入 avg_cost"""
+    """市價買 100 @ 600，成交價按買進方向進位至 601，手續費攤入 avg_cost"""
     e = _make_engine(tmp_dir)
     initial_cash = e.account.cash
 
@@ -42,17 +42,17 @@ def test_market_buy_basic(tmp_dir):
 
     assert len(fills) == 1
     fill = fills[0]
-    assert abs(fill.price - 600.6) < 1e-6, f"成交價應為 600.6 (含 0.1% 滑價)，實際 {fill.price}"
-    expected_fee = 600.6 * 100 * 0.001425  # 85.5855
+    assert abs(fill.price - 601.0) < 1e-6, f"成交價應為 601.0 (含 0.1% 滑價)，實際 {fill.price}"
+    expected_fee = 601.0 * 100 * 0.001425
     assert abs(fill.fee - expected_fee) < 0.01
     assert fill.tax == 0  # 買單無稅
 
     p = e.account.positions["2330.TW"]
     assert p.qty == 100
-    expected_avg = (600.6 * 100 + expected_fee) / 100
+    expected_avg = (601.0 * 100 + expected_fee) / 100
     assert abs(p.avg_cost - expected_avg) < 0.01
 
-    expected_cash = initial_cash - 60060 - expected_fee
+    expected_cash = initial_cash - 60100 - expected_fee
     assert abs(e.account.cash - expected_cash) < 0.01
 
 

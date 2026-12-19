@@ -32,7 +32,7 @@ from typing import Any, Optional
 import yaml
 
 from sim.engine import MatchEngine
-from sim.feed import QuoteFeed
+from sim.feed import QuoteFeed, matching_quotes
 from sim.models import Order, OrderSide, OrderStatus, OrderType
 from sim.advisor._audit import append_jsonl
 from sim.advisor._types import Decision
@@ -459,15 +459,7 @@ def run_advisor_once(
     if not dry_run and submitted > 0:
         try:
             sym_set = sorted({d.symbol for d in decisions if d.symbol})
-            quotes_for_match: dict[str, float] = {
-                s: q for s, q in quote_cache.items() if s in sym_set
-            }
-            missing = [s for s in sym_set if s not in quotes_for_match]
-            if missing:
-                try:
-                    quotes_for_match.update(feed.get_quotes(missing) or {})
-                except Exception:
-                    logger.exception("[advisor.runner] post-submit feed.get_quotes 失敗")
+            quotes_for_match = matching_quotes(feed, sym_set)
             if quotes_for_match:
                 fills = engine.match(quotes_for_match)
                 if fills:

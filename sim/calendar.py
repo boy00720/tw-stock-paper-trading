@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime, time as dtime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ def should_run_now(
 
     等價於 is_trading_day(now) AND 09:00 <= now.time() <= 13:30。
     """
-    n = now or datetime.now()
+    n = now or datetime.now(ZoneInfo("Asia/Taipei"))
     if not is_trading_day(n, calendar_path=calendar_path):
         return False
     return _TRADING_OPEN <= n.time() <= _TRADING_CLOSE

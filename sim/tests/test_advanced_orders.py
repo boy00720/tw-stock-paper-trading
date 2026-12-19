@@ -48,7 +48,7 @@ def test_stop_sell_triggered_when_breakdown(tmp_dir):
     # 報價 575 ≤ 580，觸發 → 成交在 575 × (1 - 0.001) = 574.425
     fills = e.match({"2330.TW": 575.0})
     assert len(fills) == 1
-    assert abs(fills[0].price - 574.425) < 1e-3
+    assert abs(fills[0].price - 574) < 1e-3
     e.apply_fills(fills)
     assert "2330.TW" not in e.account.positions  # 全平倉
 
@@ -63,7 +63,7 @@ def test_stop_buy_triggered_when_breakout(tmp_dir):
     assert e.match({"2330.TW": 615.0}) == []  # 未突破
     fills = e.match({"2330.TW": 625.0})  # 突破
     assert len(fills) == 1
-    assert abs(fills[0].price - 625.625) < 1e-3  # 625 × 1.001
+    assert abs(fills[0].price - 626) < 1e-3  # 625 × 1.001
 
 
 def test_stop_not_triggered_no_change(tmp_dir):
@@ -94,7 +94,7 @@ def test_tp_sell_triggered_when_target_reached(tmp_dir):
     assert e.match({"2330.TW": 640.0}) == []  # 未達標
     fills = e.match({"2330.TW": 655.0})  # 達標
     assert len(fills) == 1
-    assert abs(fills[0].price - 654.345) < 1e-3  # 655 × 0.999
+    assert abs(fills[0].price - 654) < 1e-3  # 655 × 0.999
     e.apply_fills(fills)
     # 已實現損益應為正
     assert e.account.total_realized_pnl > 0
@@ -110,7 +110,7 @@ def test_tp_buy_triggered_at_dip(tmp_dir):
     assert e.match({"2330.TW": 560.0}) == []  # 還沒跌到
     fills = e.match({"2330.TW": 545.0})  # 跌到目標
     assert len(fills) == 1
-    assert abs(fills[0].price - 545.545) < 1e-3  # 545 × 1.001
+    assert abs(fills[0].price - 546) < 1e-3  # 545 × 1.001
 
 
 def test_tp_not_triggered_keeps_pending(tmp_dir):
